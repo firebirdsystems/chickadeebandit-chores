@@ -147,7 +147,16 @@ let loadedWeek  = weekNow();   // the week doneDays describes
 let notice      = "";
 let noticeTimer = null;
 let membersLoaded = false;
+let saves         = 0;       // ticks saved since the widget opened
+let painted       = "";      // what paint() last drew
 let loadFailed    = false;   // the FIRST load failed; cleared by any load that succeeds
+
+// Unchanged content is left alone, so a refresh keeps the reader's place.
+function paint(html) {
+  if (html === painted) return;
+  painted = html;
+  document.body.innerHTML = html;
+}
 
 function showNotice(text) {
   notice = text;
@@ -194,7 +203,10 @@ async function loadMembers() {
   membersLoaded = true;
 }
 
-async function load() {
+// `refresh`: a timed re-read. One that overlaps a saved tick is dropped: its
+// rows may be from before the tick, and drawing them would undo it on screen.
+async function load({ refresh = false } = {}) {
+  const at = saves;
   // Who a chore is assigned to is read off the member list, so a load without
   // it would draw "No chores assigned to you" for a list it could not read.
   if (!membersLoaded) await loadMembers();
@@ -207,6 +219,8 @@ async function load() {
     dbq(`SELECT key, value FROM app_chore_tracker__settings`),
     dbq(`SELECT chore_id, day FROM app_chore_tracker__completions WHERE member_id = ? AND week = ?`, [memberId, week]),
   ]);
+
+  if (refresh && at !== saves) return;
 
   // points as a number, always: it is rendered unescaped (see index.html).
   chores = choreRows.map(r => ({ ...r, points: Number(r.points) || 0, assignedTo: JSON.parse(r.assigned_to ?? "[]"), frequency: r.frequency ?? "weekly" }));
@@ -263,7 +277,10 @@ async function toggle(choreId) {
     showNotice("Couldn't save that. Try again.");
     return;
   }
-  doneDays.set(choreId, days);
+  // A refresh may have moved on to a new week while this saved. The tick is
+  // last week's then, and is not this week's to show.
+  if (week === loadedWeek) doneDays.set(choreId, days);
+  saves++;
   if (notice) { clearTimeout(noticeTimer); notice = ""; }
   render();
   if (inserted && chore?.frequency === "daily") {
@@ -292,22 +309,22 @@ function render() {
   const memberId = HUB_MEMBER?.id;
 
   if (!memberId) {
-    document.body.innerHTML = `
+    paint(`
       <div class="header"></div>
       <div class="empty">
         <span>Sign in to see your chores</span>
         <a href="/run/${APP_ID}" style="color:#111827;font-weight:600;font-size:11px">Open app →</a>
-      </div>`;
+      </div>`);
     return;
   }
 
   // A failed first load says so and nothing else: "0/0 done" and "Earned
   // this week: $0.00" would be claims about data the widget never read.
   if (loadFailed) {
-    document.body.innerHTML = `
+    paint(`
       <div class="header"><span class="header-week">${weekLabel(hubDay())}</span></div>
       <div class="load-error" data-testid="load-error" role="alert">Couldn’t load the chores.</div>
-      <div class="footer"><span class="footer-earned"></span><a class="open-link" href="/run/${APP_ID}">All chores →</a></div>`;
+      <div class="footer"><span class="footer-earned"></span><a class="open-link" href="/run/${APP_ID}">All chores →</a></div>`);
     return;
   }
 
@@ -355,7 +372,7 @@ function render() {
       <a class="open-link" href="/run/${APP_ID}">All chores →</a>
     </div>`;
 
-  document.body.innerHTML = header + rows + footer;
+  paint(header + rows + footer);
 }
 
 // Delegated, never an inline onclick: a chore id is data any space participant
@@ -368,12 +385,15 @@ document.body.addEventListener("click", (e) => {
 (async () => {
   try { await load(); } catch { loadFailed = true; render(); }
 
-  // Refresh the widget when allowance is earned. Must be a type this app
-  // publishes (manifest.publishes) — the hub 403s reads of any other type.
-  if (EVENTS) {
-    const { createEventPoller } = await import("/hub-sdk.js");
-    createEventPoller(EVENTS, "allowance.earned", () => load().catch(() => {}), 60_000);
-  }
+  // A widget stays open on Home, so it re-reads its own rows every five minutes
+  // while it is on screen. Checked each minute, so one that was due while hidden
+  // runs soon after it is shown. A failed refresh keeps what is showing.
+  let lastRead = Date.now();
+  setInterval(() => {
+    if (document.hidden || Date.now() - lastRead < 5 * 60_000) return;
+    lastRead = Date.now();
+    load({ refresh: true }).catch(() => {});
+  }, 60_000);
 })();
 </script>
 <script type="module">
