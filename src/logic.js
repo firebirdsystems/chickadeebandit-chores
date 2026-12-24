@@ -298,3 +298,161 @@ export function isDuplicateRowError(error, table = "completions") {
   const failed = match[1];
   return !failed || failed === table || failed.endsWith(`__${table}`);
 }
+
+// ── Stored rows and what each action writes ──────────────────────────────────
+
+/** The settings a household starts from, with whatever its rows say on top. */
+export function settingsFromRows(rows, settings) {
+  const next = { ...settings };
+  for (const row of rows) {
+    if (row.key === "centsPerPoint")   next.centsPerPoint   = parseInt(row.value) || 10;
+    if (row.key === "rewardType")      next.rewardType      = row.value;
+    if (row.key === "minutesPerPoint") next.minutesPerPoint = parseInt(row.value) || 5;
+  }
+  return next;
+}
+
+export function choreFromRow(r) {
+  return {
+    // A number, always: points is rendered unescaped, and SQLite keeps text a
+    // raw /api/db write put in an INTEGER column as text.
+    id: r.id, name: r.name, points: Number(r.points) || 0,
+    assignedTo: JSON.parse(r.assigned_to ?? "[]"),
+    frequency: r.frequency ?? "weekly",
+  };
+}
+
+/** Records one completion in the in-memory dict; one already there stays single. */
+export function addCompletion(completions, { week, choreId, memberId, day }) {
+  if (!completions[week]) completions[week] = {};
+  if (!completions[week][choreId]) completions[week][choreId] = [];
+  if (!completions[week][choreId].some(e => e.memberId === memberId && e.day === day)) {
+    completions[week][choreId].push({ memberId, day });
+  }
+}
+
+/** Takes one completion out of the in-memory dict, leaving other days and members. */
+export function removeCompletion(completions, { week, choreId, memberId, day }) {
+  if (completions[week]?.[choreId]) {
+    completions[week][choreId] = completions[week][choreId].filter(e => !(e.memberId === memberId && e.day === day));
+  }
+}
+
+/** The `day` a completion made now is keyed by: `today` for daily chores, "" for weekly. */
+export function completionDay(chore, today) {
+  return chore?.frequency === "daily" ? today : "";
+}
+
+/**
+ * A plain single-row INSERT, never ON CONFLICT / OR IGNORE: the hub publishes
+ * chore.completed from this row and refuses a conflict-resolving insert here.
+ * A row that already exists (a double tap, or ticked on another device) fails
+ * on its primary key and means "already checked".
+ */
+export function tickStatement({ choreId, memberId, week, day, completedAt }) {
+  return {
+    sql: `INSERT INTO app_chore_tracker__completions (chore_id, member_id, week, day, completed_at)
+         VALUES (?, ?, ?, ?, ?)`,
+    params: [choreId, memberId, week, day, completedAt],
+  };
+}
+
+export function untickStatement({ choreId, memberId, week, day }) {
+  return {
+    sql: `DELETE FROM app_chore_tracker__completions WHERE chore_id = ? AND member_id = ? AND week = ? AND day = ?`,
+    params: [choreId, memberId, week, day],
+  };
+}
+
+export function updateChoreStatement(chore) {
+  return {
+    sql: `UPDATE app_chore_tracker__chores SET name = ?, points = ?, assigned_to = ?, frequency = ? WHERE id = ?`,
+    params: [chore.name, chore.points, JSON.stringify(chore.assignedTo), chore.frequency, chore.id],
+  };
+}
+
+export function createChoreStatement(chore, { id, createdAt }) {
+  return {
+    sql: `INSERT INTO app_chore_tracker__chores (id, name, points, assigned_to, frequency, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    params: [id, chore.name, chore.points, JSON.stringify(chore.assignedTo), chore.frequency, createdAt],
+  };
+}
+
+// ── What a member sees ───────────────────────────────────────────────────────
+
+/**
+ * The names the "Who are you?" screen offers: yourself, and for a supervisor
+ * the kids who have no login of their own. Only a supervisor may mark chores
+ * on behalf of login-less kids: the completions row keeps another member's
+ * name only for a supervisor, and anyone else's tick would be saved (and
+ * credited) under their own id.
+ */
+export function switchableMembers(members, viewerId, canActForKids) {
+  return members.filter(m => m.id === viewerId || (canActForKids && m.role === "child" && !m.email));
+}
+
+/** Who a chore is for, as the chore list names it. Not escaped. */
+export function assignLabel(chore, members) {
+  return chore.assignedTo.includes("all") ? "Everyone"
+    : chore.assignedTo.includes("children") ? "All kids"
+    : chore.assignedTo.map(id => members.find(m => m.id === id)?.name ?? id).join(", ");
+}
+
+/** Minutes as "45m", "2h" or "1h 30m". */
+export function fmtMin(m) {
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60), rem = m % 60;
+  return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
+}
+
+/** The screen time that `cents` of chore points is worth, in whole minutes. */
+export function centsToMinutes(cents, settings) {
+  return settings.centsPerPoint > 0
+    ? Math.round((cents / settings.centsPerPoint) * settings.minutesPerPoint) : 0;
+}
+
+/**
+ * The most these chores can earn in a week, in cents.
+ * A daily chore can be earned up to 7× in a week, so its weekly ceiling is points × 7.
+ */
+export function possibleCents(chores, settings) {
+  return chores.reduce((s, c) =>
+    s + c.points * settings.centsPerPoint * (c.frequency === "daily" ? 7 : 1), 0);
+}
+
+// ── Weekly summary ───────────────────────────────────────────────────────────
+
+/**
+ * One kid's line in the weekly recap and the `allowance.earned` payload for
+ * the same week, built in one pass so the recap can never report a different
+ * amount from the one Piggy Bank deposits. Null for a kid with no chores.
+ */
+export function weeklyAllowance(kid, { chores, members, completions, settings, week }) {
+  const assigned = chores.filter(c => isAssigned(c, kid.id, members));
+  if (assigned.length === 0) return null;
+  const done    = choresDoneThisWeek(kid.id, chores, members, completions, week);
+  const cents   = earnedCents(kid.id, chores, members, completions, settings, week);
+  const minutes = settings.rewardType !== "money" ? centsToMinutes(cents, settings) : 0;
+  const allDone  = done.length >= assigned.length;
+  const earnDesc = settings.rewardType === "screen_time" ? `${fmtMin(minutes)} screen time`
+    : settings.rewardType === "both" ? `${fmtDollars(cents)} + ${fmtMin(minutes)} screen time`
+    : fmtDollars(cents);
+  return {
+    line: `${allDone ? "✅" : "🔲"} ${kid.name}: ${done.length}/${assigned.length} chores · ${earnDesc} earned`,
+    earnDesc,
+    payload: {
+      member_id:       kid.id,
+      member_name:     kid.name,
+      // Money actually owed (see owedCents): Piggy Bank deposits whatever this
+      // field says.
+      cents_earned:    owedCents(cents, settings),
+      minutes_earned:  minutes,
+      reward_type:     settings.rewardType,
+      note:            `Chores — week of ${week}`,
+      source_label:    "Chores",
+      week,
+      chores_done:     done.length,
+      chores_assigned: assigned.length,
+    },
+  };
+}

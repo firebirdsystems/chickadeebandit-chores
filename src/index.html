@@ -412,8 +412,11 @@ import { memberColor, initial, esc, isAdult, hubConfirm, hubToday, createDbHelpe
 import {
   isoWeek, weekLabel, isAssigned, isDone, isDoneNow, completionCount,
   choresDoneThisWeek, earnedCents, fmtDollars, getPreviousIsoWeek,
-  previousWeekLabel, weekDates, canActForOthers, speaksForOthers, owedCents, streakEvent,
+  previousWeekLabel, weekDates, canActForOthers, speaksForOthers, streakEvent,
   isDuplicateRowError, publishAppEvent, worthRetryingLater,
+  settingsFromRows, choreFromRow, addCompletion, removeCompletion, completionDay,
+  tickStatement, untickStatement, updateChoreStatement, createChoreStatement,
+  switchableMembers, assignLabel, fmtMin, centsToMinutes, possibleCents, weeklyAllowance,
 } from "./logic.js";
 
 // A completion is keyed by (week, day), both STORED and both compared against
@@ -554,22 +557,12 @@ async function initDb() {
 // ─── Load from DB ─────────────────────────────────────────────────────────
 async function loadSettings() {
   const { rows } = await db(`SELECT key, value FROM app_chore_tracker__settings WHERE key IN ('centsPerPoint', 'rewardType', 'minutesPerPoint')`);
-  for (const row of rows) {
-    if (row.key === "centsPerPoint")   settings.centsPerPoint   = parseInt(row.value) || 10;
-    if (row.key === "rewardType")      settings.rewardType      = row.value;
-    if (row.key === "minutesPerPoint") settings.minutesPerPoint = parseInt(row.value) || 5;
-  }
+  settings = settingsFromRows(rows, settings);
 }
 
 async function loadChores() {
   const { rows } = await db(`SELECT id, name, points, assigned_to, frequency FROM app_chore_tracker__chores ORDER BY created_at`);
-  chores = rows.map(r => ({
-    // A number, always: points is rendered unescaped, and SQLite keeps text a
-    // raw /api/db write put in an INTEGER column as text.
-    id: r.id, name: r.name, points: Number(r.points) || 0,
-    assignedTo: JSON.parse(r.assigned_to ?? "[]"),
-    frequency: r.frequency ?? "weekly",
-  }));
+  chores = rows.map(choreFromRow);
 }
 
 /**
@@ -584,12 +577,7 @@ async function loadCompletions(weeks) {
     weeks
   );
   for (const row of rows) {
-    if (!completions[row.week]) completions[row.week] = {};
-    if (!completions[row.week][row.chore_id]) completions[row.week][row.chore_id] = [];
-    const day = row.day ?? "";
-    if (!completions[row.week][row.chore_id].some(e => e.memberId === row.member_id && e.day === day)) {
-      completions[row.week][row.chore_id].push({ memberId: row.member_id, day });
-    }
+    addCompletion(completions, { week: row.week, choreId: row.chore_id, memberId: row.member_id, day: row.day ?? "" });
   }
 }
 
@@ -623,35 +611,26 @@ async function toggleChore(choreId) {
   const chore    = chores.find(c => c.id === choreId);
   const week     = isoWeek(hubDay());
   // Daily chores toggle today's completion; weekly chores toggle the week (day = "").
-  const day      = chore?.frequency === "daily" ? hubToday() : "";
+  const day      = completionDay(chore, hubToday());
   const memberId = currentMember.id;
   const done     = isDone(choreId, memberId, completions, week, day);
 
   if (done) {
     try {
-      await dbChecked(
-        `DELETE FROM app_chore_tracker__completions WHERE chore_id = ? AND member_id = ? AND week = ? AND day = ?`,
-        [choreId, memberId, week, day]
-      );
+      const { sql, params } = untickStatement({ choreId, memberId, week, day });
+      await dbChecked(sql, params);
     } catch {
       showNotice("Couldn't untick that chore. Please try again.");
       return;
     }
-    if (completions[week]?.[choreId]) {
-      completions[week][choreId] = completions[week][choreId].filter(e => !(e.memberId === memberId && e.day === day));
-    }
+    removeCompletion(completions, { week, choreId, memberId, day });
   } else {
-    // A plain single-row INSERT, never ON CONFLICT / OR IGNORE: the hub
-    // publishes chore.completed from this row and refuses a conflict-resolving
-    // insert here. A row that already exists (a double tap, or ticked on
-    // another device) fails on its primary key and means "already checked".
+    // A row that already exists fails on its primary key and means "already
+    // checked" (see tickStatement).
     let inserted = true;
     try {
-      await dbChecked(
-        `INSERT INTO app_chore_tracker__completions (chore_id, member_id, week, day, completed_at)
-         VALUES (?, ?, ?, ?, ?)`,
-        [choreId, memberId, week, day, new Date().toISOString()]
-      );
+      const { sql, params } = tickStatement({ choreId, memberId, week, day, completedAt: new Date().toISOString() });
+      await dbChecked(sql, params);
     } catch (error) {
       if (!isDuplicateRowError(error)) {
         showNotice("Couldn't save that chore. Please try again.");
@@ -659,11 +638,7 @@ async function toggleChore(choreId) {
       }
       inserted = false;
     }
-    if (!completions[week]) completions[week] = {};
-    if (!completions[week][choreId]) completions[week][choreId] = [];
-    if (!completions[week][choreId].some(e => e.memberId === memberId && e.day === day)) {
-      completions[week][choreId].push({ memberId, day });
-    }
+    addCompletion(completions, { week, choreId, memberId, day });
     render();
     // Whoever inserted the row already announced it.
     if (!inserted) return;
@@ -716,17 +691,13 @@ async function saveChore(chore) {
   // A failed save leaves the form open with what was typed.
   try {
     if (chore.id) {
-      await db(
-        `UPDATE app_chore_tracker__chores SET name = ?, points = ?, assigned_to = ?, frequency = ? WHERE id = ?`,
-        [chore.name, chore.points, JSON.stringify(chore.assignedTo), chore.frequency, chore.id]
-      );
+      const { sql, params } = updateChoreStatement(chore);
+      await db(sql, params);
       chores = chores.map(c => c.id === chore.id ? chore : c);
     } else {
       const id = crypto.randomUUID();
-      await db(
-        `INSERT INTO app_chore_tracker__chores (id, name, points, assigned_to, frequency, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-        [id, chore.name, chore.points, JSON.stringify(chore.assignedTo), chore.frequency, now]
-      );
+      const { sql, params } = createChoreStatement(chore, { id, createdAt: now });
+      await db(sql, params);
       chores = [...chores, { ...chore, id }];
     }
   } catch {
@@ -869,11 +840,7 @@ window.deleteChore = deleteChore;
 
 // ─── Screens ──────────────────────────────────────────────────────────────
 function renderWhoScreen() {
-  // Only a supervisor may mark chores on behalf of login-less kids: the
-  // completions row keeps another member's name only for a supervisor, and
-  // anyone else's tick would be saved (and credited) under their own id.
-  const canActForKids = CAN_ACT_FOR_OTHERS;
-  const switchable = members.filter(m => m.id === HUB_MEMBER?.id || (canActForKids && m.role === "child" && !m.email));
+  const switchable = switchableMembers(members, HUB_MEMBER?.id, CAN_ACT_FOR_OTHERS);
   document.getElementById("root").innerHTML = `
     <div id="who-screen">
       <h2>Who are you?</h2>
@@ -899,25 +866,15 @@ window.selectMember = function(id) {
   render();
 };
 
-function fmtMin(m) {
-  if (m < 60) return `${m}m`;
-  const h = Math.floor(m / 60), rem = m % 60;
-  return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
-}
-
 function renderKidView() {
   const myChores      = choresForMember(currentMember.id);
   // "Done" reflects the visible checkmarks: today for daily chores, the week for weekly.
   const doneCount     = myChores.filter(c => _isDoneNow(c, currentMember.id)).length;
   const earned        = _earnedCents(currentMember.id);
-  // A daily chore can be earned up to 7× in a week, so its weekly ceiling is points × 7.
-  const totalPossible = myChores.reduce((s, c) =>
-    s + c.points * settings.centsPerPoint * (c.frequency === "daily" ? 7 : 1), 0);
+  const totalPossible = possibleCents(myChores, settings);
 
-  const pts2min = c => settings.centsPerPoint > 0
-    ? Math.round((c / settings.centsPerPoint) * settings.minutesPerPoint) : 0;
-  const earnedMin   = pts2min(earned);
-  const possibleMin = pts2min(totalPossible);
+  const earnedMin   = centsToMinutes(earned, settings);
+  const possibleMin = centsToMinutes(totalPossible, settings);
 
   const showMoney = settings.rewardType !== "screen_time";
   const showTime  = settings.rewardType !== "money";
@@ -1045,14 +1002,11 @@ function renderAdminView() {
     const choreListHtml = chores.length === 0
       ? `<div class="empty">No chores yet. Add your first one!</div>`
       : chores.map(c => {
-          const assignLabel = c.assignedTo.includes("all") ? "Everyone"
-            : c.assignedTo.includes("children") ? "All kids"
-            : c.assignedTo.map(id => members.find(m => m.id === id)?.name ?? id).join(", ");
           return `
             <div class="chore-manage-row">
               <div class="chore-info">
                 <div class="name">${esc(c.name)}</div>
-                <div class="meta">${c.points} pt${c.points !== 1 ? "s" : ""} · ${c.frequency === "daily" ? "Daily" : "Weekly"} · ${assignLabel}</div>
+                <div class="meta">${c.points} pt${c.points !== 1 ? "s" : ""} · ${c.frequency === "daily" ? "Daily" : "Weekly"} · ${assignLabel(c, members)}</div>
               </div>
               <button class="btn btn-ghost btn-sm" data-chore-edit="${esc(c.id)}">Edit</button>
             </div>
@@ -1193,17 +1147,12 @@ async function checkAndSendWeeklySummary() {
   );
   const prevCompletions = { [prevWeek]: {} };
   for (const row of compRows) {
-    if (!prevCompletions[prevWeek][row.chore_id]) prevCompletions[prevWeek][row.chore_id] = [];
-    prevCompletions[prevWeek][row.chore_id].push({ memberId: row.member_id, day: row.day ?? "" });
+    addCompletion(prevCompletions, { week: prevWeek, choreId: row.chore_id, memberId: row.member_id, day: row.day ?? "" });
   }
 
   const rangeLabel = previousWeekLabel(hubDay());
   const lines      = [`📊 Chore recap — ${rangeLabel}`];
 
-  const fmtMinLocal = m => m < 60 ? `${m}m` : m % 60 === 0 ? `${m/60}h` : `${Math.floor(m/60)}h ${m%60}m`;
-
-  // One pass builds both the recap line and the allowance event, so the recap
-  // can never report a different amount from the one Piggy Bank deposits.
   // Every allowance.earned is sent before anything announces the week: a
   // failure worth retrying later (network, 5xx, or the daily event limit's
   // 429, which resets) leaves the week unmarked, so the next adult to open
@@ -1214,33 +1163,11 @@ async function checkAndSendWeeklySummary() {
   const announcements = [];
   let retryLater = false;
   for (const kid of kids) {
-    const assigned = choresForMember(kid.id);
-    if (assigned.length === 0) continue;
-    const done    = choresDoneThisWeek(kid.id, chores, members, prevCompletions, prevWeek);
-    const cents   = earnedCents(kid.id, chores, members, prevCompletions, settings, prevWeek);
-    const minutes = (settings.rewardType !== "money" && settings.centsPerPoint > 0)
-      ? Math.round((cents / settings.centsPerPoint) * settings.minutesPerPoint) : 0;
-    const allDone  = done.length >= assigned.length;
-    const earnDesc = settings.rewardType === "screen_time" ? `${fmtMinLocal(minutes)} screen time`
-      : settings.rewardType === "both" ? `${fmt$(cents)} + ${fmtMinLocal(minutes)} screen time`
-      : fmt$(cents);
-    lines.push(`${allDone ? "✅" : "🔲"} ${kid.name}: ${done.length}/${assigned.length} chores · ${earnDesc} earned`);
+    const allowance = weeklyAllowance(kid, { chores, members, completions: prevCompletions, settings, week: prevWeek });
+    if (!allowance) continue;
+    const { line, earnDesc, payload } = allowance;
+    lines.push(line);
 
-    // cents_earned is money actually owed (see owedCents): Piggy Bank deposits
-    // whatever this field says.
-    const owed = owedCents(cents, settings);
-    const payload = {
-      member_id:       kid.id,
-      member_name:     kid.name,
-      cents_earned:    owed,
-      minutes_earned:  minutes,
-      reward_type:     settings.rewardType,
-      note:            `Chores — week of ${prevWeek}`,
-      source_label:    "Chores",
-      week:            prevWeek,
-      chores_done:     done.length,
-      chores_assigned: assigned.length,
-    };
     // Keyed by kid and week: the lastSummaryWeek guard above is read-then-write,
     // so two adults opening Chores at once can both get here, and Piggy Bank
     // deposits every allowance.earned it sees.
@@ -1253,10 +1180,10 @@ async function checkAndSendWeeklySummary() {
     announcements.push(() => logRecognition("allowance_earned", `${kid.name} earned ${earnDesc} from chores`, {
       memberId: kid.id,
       week: prevWeek,
-      centsEarned: owed,
-      minutesEarned: minutes,
-      choresDone: done.length,
-      choresAssigned: assigned.length,
+      centsEarned: payload.cents_earned,
+      minutesEarned: payload.minutes_earned,
+      choresDone: payload.chores_done,
+      choresAssigned: payload.chores_assigned,
       deepLink: `/run/${APP_ID}`,
     }));
   }
