@@ -419,6 +419,78 @@
           "text": "1 pt = 5m screen time"
         }
       ]
+    },
+    {
+      "name": "a chore for nobody says so, and giving it to the kids puts it on their list",
+      "members": {
+        "grown": "adult",
+        "kid": "child"
+      },
+      "steps": [
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_chore_tracker__chores (id, name, points, assigned_to, frequency, created_at) VALUES (?, ?, 5, '[]', 'weekly', datetime('now'))",
+          "params": [
+            "c-bins",
+            "Take out the bins"
+          ]
+        },
+        {
+          "action": "open",
+          "as": "kid"
+        },
+        {
+          "action": "expectText",
+          "as": "kid",
+          "selector": "body",
+          "text": "No chores assigned yet"
+        },
+        {
+          "action": "open",
+          "as": "grown"
+        },
+        {
+          "action": "click",
+          "as": "grown",
+          "selector": ".tab[onclick=\"setAdminTab('chores')\"]"
+        },
+        {
+          "action": "expectText",
+          "as": "grown",
+          "selector": ".chore-manage-row",
+          "text": "5 pts · Weekly · Nobody yet"
+        },
+        {
+          "action": "click",
+          "as": "grown",
+          "selector": "[data-chore-edit=\"c-bins\"]"
+        },
+        {
+          "action": "click",
+          "as": "grown",
+          "selector": ".assignee-toggle[data-value=\"children\"]"
+        },
+        {
+          "action": "click",
+          "as": "grown",
+          "selector": "[onclick=\"submitChoreModal()\"]"
+        },
+        {
+          "action": "expectText",
+          "as": "grown",
+          "selector": ".chore-manage-row",
+          "text": "All kids"
+        },
+        {
+          "action": "reload",
+          "as": "kid"
+        },
+        {
+          "action": "expectVisible",
+          "as": "kid",
+          "selector": "[data-chore-toggle=\"c-bins\"]"
+        }
+      ]
     }
   ]
 }

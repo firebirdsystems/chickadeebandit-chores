@@ -76,7 +76,7 @@
   "automation_actions": {
     "add_chore": {
       "title": "Add a chore",
-      "description": "Create a chore on the household's list when another app's event fires — a returned item to put away, a maintenance job to run, a trip task to prepare.",
+      "description": "Add a repeating chore for all the kids when another app's event fires. It comes back every week (or every day) until someone deletes it; for something to do once, use the Tasks app's automation instead.",
       "params": {
         "name": {
           "type": "text",
@@ -109,6 +109,7 @@
             "id": "$uuid",
             "name": ":name",
             "points": ":points",
+            "assigned_to": "[\"children\"]",
             "frequency": ":frequency",
             "created_at": "$now",
             "source_event_id": "$event_id"

@@ -177,6 +177,7 @@ describe("who a chore is for, and who may tick for whom", () => {
   it("names the group or the people", () => {
     expect(assignLabel({ assignedTo: ["all"] }, members)).toBe("Everyone");
     expect(assignLabel({ assignedTo: ["children"] }, members)).toBe("All kids");
+    expect(assignLabel({ assignedTo: [] }, members)).toBe("Nobody yet");
     expect(assignLabel({ assignedTo: ["jordan", "casey"] }, members)).toBe("Jordan, Casey");
     // Someone who has left the household is shown by id rather than dropped.
     expect(assignLabel({ assignedTo: ["jordan", "gone"] }, members)).toBe("Jordan, gone");
@@ -371,6 +372,16 @@ describe("settling the weeks owed", () => {
   });
   it("has nothing to do when nothing is owed", async () => {
     expect(await run([], {})).toEqual({ log: [], finished: true, recap: null });
+  });
+});
+
+describe("a chore added by an automation", () => {
+  it("is for all the kids, as the add form starts out: one for nobody is never seen or ticked", () => {
+    const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
+    const { values } = manifest.automation_actions.add_chore.steps[0];
+    const chore = choreFromRow({ id: "c1", name: "Bins", points: 5, frequency: "weekly", assigned_to: values.assigned_to });
+    expect(chore.assignedTo).toEqual(["children"]);
+    expect(members.filter(m => isAssigned(chore, m.id, members)).map(m => m.role)).toContain("child");
   });
 });
 

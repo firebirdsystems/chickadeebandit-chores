@@ -399,7 +399,8 @@ export function switchableMembers(members, viewerId, canActForKids) {
 
 /** Who a chore is for, as the chore list names it. Not escaped: member names are in it. */
 export function assignLabel(chore, members) {
-  return chore.assignedTo.includes("all") ? "Everyone"
+  return chore.assignedTo.length === 0 ? "Nobody yet"
+    : chore.assignedTo.includes("all") ? "Everyone"
     : chore.assignedTo.includes("children") ? "All kids"
     : chore.assignedTo.map(id => members.find(m => m.id === id)?.name ?? id).join(", ");
 }
