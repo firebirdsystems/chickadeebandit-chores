@@ -22,6 +22,7 @@ import {
   isoWeek,
   owedCents,
   possibleCents,
+  rewardText,
   previousWeekLabel,
   publishAppEvent,
   removeCompletion,
@@ -218,6 +219,12 @@ describe("what a week can earn", () => {
     expect(earnedCents("casey", [bed], members, all, settings, WEEK)).toBe(possibleCents([bed], settings));
   });
 
+  it("is said in what the household pays in, never dollars when that is only screen time", () => {
+    expect(rewardText(190, { ...settings, rewardType: "money" })).toBe("$1.90");
+    expect(rewardText(190, { ...settings, rewardType: "screen_time" })).toBe("1h 35m screen time");
+    expect(rewardText(190, settings)).toBe("$1.90 + 1h 35m screen time");
+  });
+
   it("turns points into screen time by the household's rate, in whole minutes", () => {
     expect(centsToMinutes(190, settings)).toBe(95);
     expect(centsToMinutes(50, { centsPerPoint: 20, minutesPerPoint: 1 })).toBe(3); // 2.5 rounds up
@@ -374,6 +381,6 @@ describe("the page and its widget", () => {
   });
   it("fall back to the default when the stored points setting is not a number", () => {
     expect(settingsFromRows([{ key: "centsPerPoint", value: "NaN" }], {}).centsPerPoint).toBe(10);
-    expect(read("widget.html")).toContain("settings.centsPerPoint = parseInt(value) || 10;");
+    expect(read("widget.html")).toContain("settings = settingsFromRows(settRows, settings);");
   });
 });

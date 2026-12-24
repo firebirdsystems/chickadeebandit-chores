@@ -417,6 +417,14 @@ export function centsToMinutes(cents, settings) {
     ? Math.round((cents / settings.centsPerPoint) * settings.minutesPerPoint) : 0;
 }
 
+/** What `cents` of chore points earns, in what the household pays in: "$0.50", "25m screen time" or both. */
+export function rewardText(cents, settings) {
+  const time = `${fmtMin(centsToMinutes(cents, settings))} screen time`;
+  return settings.rewardType === "screen_time" ? time
+    : settings.rewardType === "both" ? `${fmtDollars(cents)} + ${time}`
+    : fmtDollars(cents);
+}
+
 /**
  * The most these chores can earn in a week, in cents.
  * A daily chore can be earned up to 7× in a week, so its weekly ceiling is points × 7.
@@ -479,9 +487,7 @@ export function weeklyAllowance(kid, { chores, members, completions, settings, w
   const cents   = earnedCents(kid.id, chores, members, completions, settings, week);
   const minutes = settings.rewardType !== "money" ? centsToMinutes(cents, settings) : 0;
   const allDone  = done.length >= assigned.length;
-  const earnDesc = settings.rewardType === "screen_time" ? `${fmtMin(minutes)} screen time`
-    : settings.rewardType === "both" ? `${fmtDollars(cents)} + ${fmtMin(minutes)} screen time`
-    : fmtDollars(cents);
+  const earnDesc = rewardText(cents, settings);
   return {
     line: `${allDone ? "✅" : "🔲"} ${kid.name}: ${done.length}/${assigned.length} chores · ${earnDesc} earned`,
     earnDesc,

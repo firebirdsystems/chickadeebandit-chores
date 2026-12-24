@@ -416,7 +416,7 @@ import {
   isDuplicateRowError, publishAppEvent, worthRetryingLater,
   settingsFromRows, choreFromRow, addCompletion, removeCompletion, completionDay,
   tickStatement, untickStatement, updateChoreStatement, createChoreStatement,
-  switchableMembers, assignLabel, fmtMin, centsToMinutes, possibleCents, weeklyAllowance,
+  switchableMembers, assignLabel, fmtMin, centsToMinutes, rewardText, possibleCents, weeklyAllowance,
   settingNumber, weeksOwed, settleWeeks,
 } from "./logic.js";
 
@@ -782,7 +782,7 @@ function openChoreModal(chore = null) {
       <div class="freq-grid" id="freq-grid">${freqHtml}</div>
     </div>
     <div class="form-group">
-      <label>Points <span id="pts-unit">(1 pt = ${fmt$(settings.centsPerPoint)}${frequency === "daily" ? ", earned each day" : ""})</span></label>
+      <label>Points <span id="pts-unit">(1 pt = ${rewardText(settings.centsPerPoint, settings)}${frequency === "daily" ? ", earned each day" : ""})</span></label>
       <input id="chore-pts" type="number" min="1" max="100" value="${chore?.points ?? 5}" />
     </div>
     <div class="form-group">
@@ -823,8 +823,8 @@ window.selectFrequency = function(btn) {
   // Reflect per-day earning in the points hint.
   const unit = document.getElementById("pts-unit");
   if (unit) unit.textContent = btn.dataset.value === "daily"
-    ? `(1 pt = ${fmt$(settings.centsPerPoint)}, earned each day)`
-    : `(1 pt = ${fmt$(settings.centsPerPoint)})`;
+    ? `(1 pt = ${rewardText(settings.centsPerPoint, settings)}, earned each day)`
+    : `(1 pt = ${rewardText(settings.centsPerPoint, settings)})`;
 };
 
 window.submitChoreModal = function() {
@@ -990,7 +990,7 @@ function renderAdminView() {
                   <div class="name">${esc(kid.name)}</div>
                   <div style="font-size:.78rem;color:var(--muted)">${done.length}/${myChores.length} done this week</div>
                 </div>
-                <div class="earned">${fmt$(earned)}</div>
+                <div class="earned">${rewardText(earned, settings)}</div>
               </div>
               <div class="kid-chore-pills">${pillsHtml}</div>
             </div>

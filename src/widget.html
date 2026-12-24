@@ -125,7 +125,7 @@
 <body>
 <script type="module">
 import { memberColor, initial, esc, isAdult, hubToday, createDbHelper, glyph } from "/hub-sdk.js";
-import { isAssigned, isoWeek, weekLabel, fmtDollars, streakEvent, isDuplicateRowError, publishAppEvent } from "./logic.js";
+import { isAssigned, isoWeek, weekLabel, rewardText, settingsFromRows, streakEvent, isDuplicateRowError, publishAppEvent } from "./logic.js";
 
 const CONTEXT    = window.__CONTEXT_URL ?? "";
 const DB         = window.__DB_URL      ?? "";
@@ -136,7 +136,7 @@ const HUB_MEMBER = window.__CURRENT_MEMBER ?? null;
 let members     = [];
 let chores      = [];
 let doneDays    = new Map();   // choreId -> Set<day>; day "" = weekly, "YYYY-MM-DD" = daily
-let settings    = { centsPerPoint: 10 };
+let settings    = { centsPerPoint: 10, rewardType: "money", minutesPerPoint: 5 };
 // The HOUSEHOLD's calendar day, as the app uses (see index.html): completions
 // are keyed by (week, day), so a widget on a device in another timezone, or
 // ticked just before midnight, must not write a different day or week. Read
@@ -224,9 +224,7 @@ async function load({ refresh = false } = {}) {
 
   // points as a number, always: it is rendered unescaped (see index.html).
   chores = choreRows.map(r => ({ ...r, points: Number(r.points) || 0, assignedTo: JSON.parse(r.assigned_to ?? "[]"), frequency: r.frequency ?? "weekly" }));
-  for (const { key, value } of settRows) {
-    if (key === "centsPerPoint") settings.centsPerPoint = parseInt(value) || 10;
-  }
+  settings = settingsFromRows(settRows, settings);
   doneDays = new Map();
   loadedWeek = week;
   for (const r of doneRows) {
@@ -364,7 +362,7 @@ function render() {
   // Per-day scoring: a daily chore earns its points once per day completed this week.
   const earnedPts = myChores.reduce((sum, c) =>
     sum + c.points * (doneDays.get(c.id)?.size ?? 0), 0);
-  const earned = fmtDollars(earnedPts * settings.centsPerPoint);
+  const earned = rewardText(earnedPts * settings.centsPerPoint, settings);
 
   const footer = `
     <div class="footer">

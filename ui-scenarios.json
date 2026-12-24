@@ -350,6 +350,75 @@
           "selector": "input[onchange=\"updateNumberSetting('centsPerPoint', this)\"][value=\"5\"]"
         }
       ]
+    },
+    {
+      "name": "a household that pays only in screen time is never shown dollars",
+      "members": {
+        "grown": "adult",
+        "kid": "child"
+      },
+      "steps": [
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_chore_tracker__settings (key, value) VALUES ('rewardType', 'screen_time')"
+        },
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_chore_tracker__chores (id, name, points, assigned_to, frequency, created_at) VALUES (?, ?, 5, ?, 'weekly', datetime('now'))",
+          "params": [
+            "c-bed",
+            "Make bed",
+            "[\"children\"]"
+          ]
+        },
+        {
+          "action": "open",
+          "as": "kid"
+        },
+        {
+          "action": "click",
+          "as": "kid",
+          "selector": "[data-chore-toggle=\"c-bed\"]"
+        },
+        {
+          "action": "expectText",
+          "as": "kid",
+          "selector": ".earnings-bar .amount",
+          "text": "25m screen time"
+        },
+        {
+          "action": "open",
+          "as": "grown"
+        },
+        {
+          "action": "expectText",
+          "as": "grown",
+          "selector": ".kid-card .earned",
+          "text": "25m screen time"
+        },
+        {
+          "action": "expectNoText",
+          "as": "grown",
+          "selector": "body",
+          "text": "$"
+        },
+        {
+          "action": "click",
+          "as": "grown",
+          "selector": ".tab[onclick=\"setAdminTab('chores')\"]"
+        },
+        {
+          "action": "click",
+          "as": "grown",
+          "selector": "[onclick=\"openChoreModal()\"]"
+        },
+        {
+          "action": "expectText",
+          "as": "grown",
+          "selector": "#pts-unit",
+          "text": "1 pt = 5m screen time"
+        }
+      ]
     }
   ]
 }
