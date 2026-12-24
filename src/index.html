@@ -412,11 +412,12 @@ import { memberColor, initial, esc, isAdult, hubConfirm, hubToday, createDbHelpe
 import {
   isoWeek, weekLabel, isAssigned, isDone, isDoneNow, completionCount,
   choresDoneThisWeek, earnedCents, fmtDollars, getPreviousIsoWeek,
-  previousWeekLabel, weekDates, canActForOthers, speaksForOthers, streakEvent,
+  weekDates, canActForOthers, speaksForOthers, streakEvent,
   isDuplicateRowError, publishAppEvent, worthRetryingLater,
   settingsFromRows, choreFromRow, addCompletion, removeCompletion, completionDay,
   tickStatement, untickStatement, updateChoreStatement, createChoreStatement,
   switchableMembers, assignLabel, fmtMin, centsToMinutes, possibleCents, weeklyAllowance,
+  settingNumber, weeksOwed, settleWeeks,
 } from "./logic.js";
 
 // A completion is keyed by (week, day), both STORED and both compared against
@@ -1006,7 +1007,7 @@ function renderAdminView() {
             <div class="chore-manage-row">
               <div class="chore-info">
                 <div class="name">${esc(c.name)}</div>
-                <div class="meta">${c.points} pt${c.points !== 1 ? "s" : ""} · ${c.frequency === "daily" ? "Daily" : "Weekly"} · ${assignLabel(c, members)}</div>
+                <div class="meta">${c.points} pt${c.points !== 1 ? "s" : ""} · ${c.frequency === "daily" ? "Daily" : "Weekly"} · ${esc(assignLabel(c, members))}</div>
               </div>
               <button class="btn btn-ghost btn-sm" data-chore-edit="${esc(c.id)}">Edit</button>
             </div>
@@ -1035,11 +1036,11 @@ function renderAdminView() {
         ${settings.rewardType !== "screen_time" ? `
         <div class="setting-row">
           <div>
-            <div class="label">Points per dollar</div>
+            <div class="label">Cents per point</div>
             <div class="sublabel">Kids earn ${fmt$(settings.centsPerPoint)} per point</div>
           </div>
           <input type="number" min="1" max="1000" value="${settings.centsPerPoint}"
-            onchange="updateSetting('centsPerPoint', parseInt(this.value))" />
+            onchange="updateNumberSetting('centsPerPoint', this)" />
         </div>` : ""}
         ${settings.rewardType !== "money" ? `
         <div class="setting-row">
@@ -1048,7 +1049,7 @@ function renderAdminView() {
             <div class="sublabel">Screen time earned per chore point</div>
           </div>
           <input type="number" min="1" max="120" value="${settings.minutesPerPoint}"
-            onchange="updateSetting('minutesPerPoint', parseInt(this.value))" />
+            onchange="updateNumberSetting('minutesPerPoint', this)" />
         </div>` : ""}
       </div>
     `;
@@ -1069,6 +1070,19 @@ window.setAdminTab = function(tab) { adminTab = tab; render(); };
 window.editChore = function(id) {
   const chore = chores.find(c => c.id === id);
   if (chore) openChoreModal(chore);
+};
+
+// An empty or out-of-range box is refused and put back, never saved: "NaN"
+// cents per point turned every amount on the page into $NaN.
+window.updateNumberSetting = function(key, input) {
+  const max = Number(input.max);
+  const value = settingNumber(input.value, max);
+  if (value === null) {
+    render();
+    showNotice(`Enter a whole number from 1 to ${max}.`);
+    return;
+  }
+  window.updateSetting(key, value);
 };
 
 window.updateSetting = function(key, val) {
@@ -1103,8 +1117,9 @@ function render() {
 }
 
 // ─── Weekly summary ────────────────────────────────────────────────────────
-// Fires once per week. Queries previous week completions from DB rather than
-// loading the entire history blob, then posts a recap to the message board.
+// Once for each finished week, on an adult's first visit after it: pays out the
+// allowances and posts a recap to the message board. Weeks in which no adult
+// opened Chores are caught up then too, oldest first.
 async function checkAndSendWeeklySummary() {
   if (!DB || !HUB_MEMBER || !isAdult(HUB_MEMBER)) return;
   // Only a publisher whose allowance key the hub scopes to the child: then two
@@ -1113,45 +1128,65 @@ async function checkAndSendWeeklySummary() {
   // their own.
   if (!speaksForOthers(HUB_MEMBER, TENANT)) return;
 
-  // Keys both the completions read and the stored lastSummaryWeek marker, so it
-  // has to be the household's week or the recap covers the wrong seven days.
-  const prevWeek = getPreviousIsoWeek(hubDay());
-
-  // Read lastSummaryWeek from the DB settings table
   const { rows: settRows } = await db(
     `SELECT value FROM app_chore_tracker__settings WHERE key = 'lastSummaryWeek'`
   );
-  const lastSummaryWeek = settRows[0]?.value ?? null;
-  if (lastSummaryWeek === prevWeek) return;
+  // The weeks key the completions read, the events and the stored marker, so
+  // they have to be the household's or a recap covers the wrong seven days.
+  const owed = weeksOwed(settRows[0]?.value ?? null, hubDay());
+  if (owed.length === 0) return;
 
-  const markDone = () => db(
+  const newest = owed[owed.length - 1].week;
+  const { rows: activeRows } = await db(
+    `SELECT week FROM app_chore_tracker__completions WHERE week >= ? AND week <= ? GROUP BY week`,
+    [owed[0].week, newest]
+  );
+  const active = new Set(activeRows.map(row => row.week));
+
+  // Oldest first, each marked as it is finished: one that has to be tried
+  // again later leaves the weeks before it paid and itself still owed.
+  const { finished, recap } = await settleWeeks(members.some(m => m.role === "child") ? owed.filter(({ week }) => active.has(week)) : [], {
+    settle: ({ week, date }) => sendWeekSummary(week, weekLabel(date)),
+    mark: ({ week }) => markSummarised(week),
+  });
+  if (!finished) return; // the rest is retried on the next open
+  await markSummarised(newest);
+
+  // One notification however many weeks were caught up; each has its own
+  // recap on the message board.
+  if (!recap) return;
+  await fetch(window.__NOTIFY_URL ?? "/api/notifications/send", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      title: `Chore recap — ${weekLabel(recap.date)}`,
+      body: recap.lines.join(" · "),
+      url: `/run/${APP_ID}`,
+    }),
+  }).catch(() => {});
+}
+
+function markSummarised(week) {
+  return db(
     `INSERT INTO app_chore_tracker__settings (key, value) VALUES ('lastSummaryWeek', ?)
      ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
-    [prevWeek]
+    [week]
   ).catch(() => {});
+}
 
-  // Check if previous week had any completions
-  const { rows: countRows } = await db(
-    `SELECT COUNT(*) AS n FROM app_chore_tracker__completions WHERE week = ?`, [prevWeek]
-  );
-  const hasActivity = (countRows[0]?.n ?? 0) > 0;
-  if (!hasActivity) { await markDone(); return; }
-
-  const kids = members.filter(m => m.role === "child");
-  if (kids.length === 0) { await markDone(); return; }
-
-  // Load just the previous week's completions — no full-history load needed.
+/**
+ * Pays out and posts the recap of one finished week. Returns the recap's
+ * lines, or null when an allowance has to be tried again later.
+ */
+async function sendWeekSummary(week, rangeLabel) {
   // Daily rows carry a `day`, so earnedCents counts each day a daily chore was done.
   const { rows: compRows } = await db(
-    `SELECT chore_id, member_id, day FROM app_chore_tracker__completions WHERE week = ?`, [prevWeek]
+    `SELECT chore_id, member_id, day FROM app_chore_tracker__completions WHERE week = ?`, [week]
   );
-  const prevCompletions = { [prevWeek]: {} };
+  const done = { [week]: {} };
   for (const row of compRows) {
-    addCompletion(prevCompletions, { week: prevWeek, choreId: row.chore_id, memberId: row.member_id, day: row.day ?? "" });
+    addCompletion(done, { week, choreId: row.chore_id, memberId: row.member_id, day: row.day ?? "" });
   }
-
-  const rangeLabel = previousWeekLabel(hubDay());
-  const lines      = [`📊 Chore recap — ${rangeLabel}`];
+  const lines = [];
 
   // Every allowance.earned is sent before anything announces the week: a
   // failure worth retrying later (network, 5xx, or the daily event limit's
@@ -1162,24 +1197,24 @@ async function checkAndSendWeeklySummary() {
   // and the week still closes.
   const announcements = [];
   let retryLater = false;
-  for (const kid of kids) {
-    const allowance = weeklyAllowance(kid, { chores, members, completions: prevCompletions, settings, week: prevWeek });
+  for (const kid of members.filter(m => m.role === "child")) {
+    const allowance = weeklyAllowance(kid, { chores, members, completions: done, settings, week });
     if (!allowance) continue;
     const { line, earnDesc, payload } = allowance;
     lines.push(line);
 
-    // Keyed by kid and week: the lastSummaryWeek guard above is read-then-write,
-    // so two adults opening Chores at once can both get here, and Piggy Bank
+    // Keyed by kid and week: the lastSummaryWeek guard is read-then-write, so
+    // two adults opening Chores at once can both get here, and Piggy Bank
     // deposits every allowance.earned it sees.
-    const sent = await publishEvent("allowance.earned", kid.id, payload, `${kid.id}:${prevWeek}`);
+    const sent = await publishEvent("allowance.earned", kid.id, payload, `${kid.id}:${week}`);
     if (!sent.ok) {
       if (worthRetryingLater(sent)) retryLater = true;
-      else console.warn(`[chores] allowance.earned for ${kid.id} (${prevWeek}) refused: HTTP ${sent.status}`);
+      else console.warn(`[chores] allowance.earned for ${kid.id} (${week}) refused: HTTP ${sent.status}`);
       continue;
     }
     announcements.push(() => logRecognition("allowance_earned", `${kid.name} earned ${earnDesc} from chores`, {
       memberId: kid.id,
-      week: prevWeek,
+      week,
       centsEarned: payload.cents_earned,
       minutesEarned: payload.minutes_earned,
       choresDone: payload.chores_done,
@@ -1187,25 +1222,14 @@ async function checkAndSendWeeklySummary() {
       deepLink: `/run/${APP_ID}`,
     }));
   }
-  if (retryLater) return; // unmarked: retried on the next open
+  if (retryLater) return null;
 
-  const messageBody = lines.join("\n");
   await fetch("/api/messages", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ author_name: "Chore Tracker", body: messageBody }),
+    body: JSON.stringify({ author_name: "Chore Tracker", body: [`📊 Chore recap — ${rangeLabel}`, ...lines].join("\n") }),
   }).catch(() => {});
   for (const announce of announcements) announce().catch(() => {});
-
-  await fetch(window.__NOTIFY_URL ?? "/api/notifications/send", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      title: `Chore recap — ${rangeLabel}`,
-      body: lines.slice(1).join(" · "),
-      url: `/run/${APP_ID}`,
-    }),
-  }).catch(() => {});
-
-  await markDone();
+  return lines;
 }
 
 // ─── Deep link ────────────────────────────────────────────────────────────

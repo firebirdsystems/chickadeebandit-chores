@@ -1,0 +1,355 @@
+{
+  "scenarios": [
+    {
+      "name": "a child ticks their own chores, the earnings follow, and a tick survives a reload and an untick",
+      "members": {
+        "kid": "child"
+      },
+      "steps": [
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_chore_tracker__chores (id, name, points, assigned_to, frequency, created_at) VALUES (?, ?, 5, ?, 'weekly', datetime('now'))",
+          "params": [
+            "c-bed",
+            "Make bed",
+            "[\"children\"]"
+          ]
+        },
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_chore_tracker__chores (id, name, points, assigned_to, frequency, created_at) VALUES (?, ?, 2, ?, 'daily', datetime('now'))",
+          "params": [
+            "c-dog",
+            "Walk the dog",
+            "[\"all\"]"
+          ]
+        },
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_chore_tracker__chores (id, name, points, assigned_to, frequency, created_at) VALUES (?, ?, 5, ?, 'weekly', datetime('now'))",
+          "params": [
+            "c-car",
+            "Wash the car",
+            "[\"adults\"]"
+          ]
+        },
+        {
+          "action": "open",
+          "as": "kid"
+        },
+        {
+          "action": "expectVisible",
+          "as": "kid",
+          "selector": "[data-chore-toggle=\"c-bed\"]"
+        },
+        {
+          "action": "expectVisible",
+          "as": "kid",
+          "selector": "[data-chore-toggle=\"c-dog\"]"
+        },
+        {
+          "action": "expectCount",
+          "as": "kid",
+          "selector": "[data-chore-toggle]",
+          "count": 2
+        },
+        {
+          "action": "expectCount",
+          "as": "kid",
+          "selector": ".tabs",
+          "count": 0
+        },
+        {
+          "action": "expectText",
+          "as": "kid",
+          "selector": ".earnings-bar .amount",
+          "text": "$0.00"
+        },
+        {
+          "action": "expectText",
+          "as": "kid",
+          "selector": ".earnings-bar",
+          "text": "of $1.90 possible"
+        },
+        {
+          "action": "click",
+          "as": "kid",
+          "selector": "[data-chore-toggle=\"c-bed\"]"
+        },
+        {
+          "action": "expectVisible",
+          "as": "kid",
+          "selector": "[data-chore-toggle=\"c-bed\"].done"
+        },
+        {
+          "action": "expectText",
+          "as": "kid",
+          "selector": ".earnings-bar .amount",
+          "text": "$0.50"
+        },
+        {
+          "action": "click",
+          "as": "kid",
+          "selector": "[data-chore-toggle=\"c-dog\"]"
+        },
+        {
+          "action": "expectVisible",
+          "as": "kid",
+          "selector": "[data-chore-toggle=\"c-dog\"].done"
+        },
+        {
+          "action": "expectCount",
+          "as": "kid",
+          "selector": ".streak-dot.filled",
+          "count": 1
+        },
+        {
+          "action": "expectText",
+          "as": "kid",
+          "selector": ".earnings-bar .amount",
+          "text": "$0.70"
+        },
+        {
+          "action": "reload",
+          "as": "kid"
+        },
+        {
+          "action": "expectVisible",
+          "as": "kid",
+          "selector": "[data-chore-toggle=\"c-bed\"].done"
+        },
+        {
+          "action": "expectText",
+          "as": "kid",
+          "selector": ".earnings-bar .amount",
+          "text": "$0.70"
+        },
+        {
+          "action": "expectText",
+          "as": "kid",
+          "selector": ".earnings-bar",
+          "text": "2 of 2 chores done"
+        },
+        {
+          "action": "click",
+          "as": "kid",
+          "selector": "[data-chore-toggle=\"c-bed\"]"
+        },
+        {
+          "action": "expectText",
+          "as": "kid",
+          "selector": ".earnings-bar .amount",
+          "text": "$0.20"
+        },
+        {
+          "action": "reload",
+          "as": "kid"
+        },
+        {
+          "action": "expectVisible",
+          "as": "kid",
+          "selector": "[data-chore-toggle=\"c-dog\"].done"
+        },
+        {
+          "action": "expectCount",
+          "as": "kid",
+          "selector": "[data-chore-toggle=\"c-bed\"].done",
+          "count": 0
+        },
+        {
+          "action": "expectText",
+          "as": "kid",
+          "selector": ".earnings-bar .amount",
+          "text": "$0.20"
+        }
+      ]
+    },
+    {
+      "name": "an adult adds and edits a chore, sets cents per point, and is not run code by who a chore is for",
+      "members": {
+        "grown": "adult",
+        "kid": "child"
+      },
+      "steps": [
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_chore_tracker__chores (id, name, points, assigned_to, frequency, created_at) VALUES (?, ?, 5, ?, 'weekly', datetime('now'))",
+          "params": [
+            "c-odd",
+            "Odd job",
+            "[\"<b data-testid=\\\"injected\\\">x</b>\"]"
+          ]
+        },
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_chore_tracker__settings (key, value) VALUES ('lastSummaryWeek', strftime('%G-W%V', 'now', '-42 days'))"
+        },
+        {
+          "action": "open",
+          "as": "grown"
+        },
+        {
+          "action": "expectVisible",
+          "as": "grown",
+          "selector": ".kid-card"
+        },
+        {
+          "action": "click",
+          "as": "grown",
+          "selector": ".tab[onclick=\"setAdminTab('chores')\"]"
+        },
+        {
+          "action": "expectText",
+          "as": "grown",
+          "selector": ".chore-manage-row",
+          "text": "<b data-testid=\"injected\">x</b>"
+        },
+        {
+          "action": "expectCount",
+          "as": "grown",
+          "selector": "[data-testid=\"injected\"]",
+          "count": 0
+        },
+        {
+          "action": "click",
+          "as": "grown",
+          "selector": "[onclick=\"openChoreModal()\"]"
+        },
+        {
+          "action": "fill",
+          "as": "grown",
+          "selector": "#chore-name",
+          "value": "Feed the cat"
+        },
+        {
+          "action": "fill",
+          "as": "grown",
+          "selector": "#chore-pts",
+          "value": "8"
+        },
+        {
+          "action": "click",
+          "as": "grown",
+          "selector": "[data-value=\"daily\"]"
+        },
+        {
+          "action": "click",
+          "as": "grown",
+          "selector": "[onclick=\"submitChoreModal()\"]"
+        },
+        {
+          "action": "expectCount",
+          "as": "grown",
+          "selector": ".chore-manage-row",
+          "count": 2
+        },
+        {
+          "action": "reload",
+          "as": "grown"
+        },
+        {
+          "action": "expectVisible",
+          "as": "grown",
+          "selector": ".kid-card"
+        },
+        {
+          "action": "expectText",
+          "as": "grown",
+          "selector": ".kid-chore-pills",
+          "text": "Feed the cat 0/7"
+        },
+        {
+          "action": "click",
+          "as": "grown",
+          "selector": ".tab[onclick=\"setAdminTab('chores')\"]"
+        },
+        {
+          "action": "expectText",
+          "as": "grown",
+          "selector": ".chore-manage-row:nth-child(2)",
+          "text": "8 pts · Daily · All kids"
+        },
+        {
+          "action": "click",
+          "as": "grown",
+          "selector": ".tab[onclick=\"setAdminTab('settings')\"]"
+        },
+        {
+          "action": "expectText",
+          "as": "grown",
+          "selector": ".card",
+          "text": "Cents per point"
+        },
+        {
+          "action": "expectVisible",
+          "as": "grown",
+          "selector": "input[onchange=\"updateNumberSetting('centsPerPoint', this)\"][value=\"10\"]"
+        },
+        {
+          "action": "fill",
+          "as": "grown",
+          "selector": "input[onchange=\"updateNumberSetting('centsPerPoint', this)\"]",
+          "value": ""
+        },
+        {
+          "action": "click",
+          "as": "grown",
+          "selector": ".nav-bar .who"
+        },
+        {
+          "action": "expectText",
+          "as": "grown",
+          "selector": ".notice",
+          "text": "Enter a whole number from 1 to 1000."
+        },
+        {
+          "action": "expectVisible",
+          "as": "grown",
+          "selector": "input[onchange=\"updateNumberSetting('centsPerPoint', this)\"][value=\"10\"]"
+        },
+        {
+          "action": "expectNoText",
+          "as": "grown",
+          "selector": "body",
+          "text": "NaN"
+        },
+        {
+          "action": "fill",
+          "as": "grown",
+          "selector": "input[onchange=\"updateNumberSetting('centsPerPoint', this)\"]",
+          "value": "5"
+        },
+        {
+          "action": "click",
+          "as": "grown",
+          "selector": ".nav-bar .who"
+        },
+        {
+          "action": "expectText",
+          "as": "grown",
+          "selector": ".card",
+          "text": "Kids earn $0.05 per point"
+        },
+        {
+          "action": "reload",
+          "as": "grown"
+        },
+        {
+          "action": "expectVisible",
+          "as": "grown",
+          "selector": ".kid-card"
+        },
+        {
+          "action": "click",
+          "as": "grown",
+          "selector": ".tab[onclick=\"setAdminTab('settings')\"]"
+        },
+        {
+          "action": "expectVisible",
+          "as": "grown",
+          "selector": "input[onchange=\"updateNumberSetting('centsPerPoint', this)\"][value=\"5\"]"
+        }
+      ]
+    }
+  ]
+}

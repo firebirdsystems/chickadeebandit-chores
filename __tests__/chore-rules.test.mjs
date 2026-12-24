@@ -1,5 +1,9 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  settingNumber,
+  settleWeeks,
+  weeksOwed,
   addCompletion,
   assignLabel,
   centsToMinutes,
@@ -10,6 +14,7 @@ import {
   earnedCents,
   fmtMin,
   getPreviousIsoWeek,
+  isoWeek,
   isAssigned,
   isDone,
   isDoneNow,
@@ -302,5 +307,73 @@ describe("sending to the hub", () => {
     expect(isDuplicateRowError("unique constraint failed: completions.chore_id")).toBe(true);
     expect(isDuplicateRowError("UNIQUE constraint failed: app_chore_tracker__old_completions_log.id")).toBe(false);
     expect(isDuplicateRowError("UNIQUE constraint failed: app_chore_tracker__chores.id", "chores")).toBe(true);
+  });
+});
+
+describe("a number setting", () => {
+  it("takes a whole number from 1 to its most, and nothing else", () => {
+    expect(["1", " 25 ", "1000", 10].map(v => settingNumber(v, 1000))).toEqual([1, 25, 1000, 10]);
+    expect(["", " ", "0", "-5", "1.5", "1001", "ten", "NaN", undefined].map(v => settingNumber(v, 1000))).toEqual(Array(9).fill(null));
+  });
+});
+
+describe("the weeks still to be paid out", () => {
+  const today = new Date("2026-06-17T12:00:00"); // Wednesday of 2026-W25
+  const weeks = last => weeksOwed(last, today).map(w => w.week);
+
+  it("are every finished week since the last summary, oldest first", () => {
+    expect(weeks("2026-W24")).toEqual([]);
+    expect(weeks("2026-W23")).toEqual(["2026-W24"]);
+    expect(weeks("2026-W20")).toEqual(["2026-W21", "2026-W22", "2026-W23", "2026-W24"]);
+  });
+  it("never include the week still running, or one already ahead", () => {
+    expect(weeks("2026-W25")).toEqual([]);
+    expect(weeks("2026-W30")).toEqual([]);
+  });
+  it("are only the week just gone when no last summary is on record", () => {
+    for (const last of [null, undefined, "", "junk", "x2026-W01", "2026-W010"]) expect(weeks(last), String(last)).toEqual(["2026-W24"]);
+  });
+  it("cross the year, and stop at a year", () => {
+    expect(weeksOwed("2025-W51", new Date("2026-01-07T12:00:00")).map(w => w.week)).toEqual(["2025-W52", "2026-W01"]);
+    expect(weeks("2020-W01")).toHaveLength(52);
+  });
+  it("each come with a date in them, for the recap's heading", () => {
+    for (const { week, date } of weeksOwed("2026-W20", today)) expect(isoWeek(date)).toBe(week);
+    expect(today.getDate()).toBe(17);
+  });
+});
+
+describe("settling the weeks owed", () => {
+  const run = async (weeks, answers) => {
+    const log = [];
+    const result = await settleWeeks(weeks.map(week => ({ week })), {
+      settle: async ({ week }) => { log.push(`pay ${week}`); return answers[week]; },
+      mark: async ({ week }) => { log.push(`mark ${week}`); },
+    });
+    return { log, ...result };
+  };
+  it("pays and marks each in turn, and recaps the newest", async () => {
+    expect(await run(["a", "b"], { a: ["A"], b: [] })).toEqual({
+      log: ["pay a", "mark a", "pay b", "mark b"], finished: true, recap: { week: "b", lines: [] },
+    });
+  });
+  it("stops at one to be tried again, leaving it and the rest owed", async () => {
+    expect(await run(["a", "b", "c"], { a: ["A"], b: null, c: ["C"] })).toEqual({
+      log: ["pay a", "mark a", "pay b"], finished: false, recap: { week: "a", lines: ["A"] },
+    });
+  });
+  it("has nothing to do when nothing is owed", async () => {
+    expect(await run([], {})).toEqual({ log: [], finished: true, recap: null });
+  });
+});
+
+describe("the page and its widget", () => {
+  const read = file => readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+  it("escape who a chore is for: a member's name is whatever they typed", () => {
+    expect(read("index.html").match(/.{4}assignLabel\(c/g)).toEqual(["esc(assignLabel(c"]);
+  });
+  it("fall back to the default when the stored points setting is not a number", () => {
+    expect(settingsFromRows([{ key: "centsPerPoint", value: "NaN" }], {}).centsPerPoint).toBe(10);
+    expect(read("widget.html")).toContain("settings.centsPerPoint = parseInt(value) || 10;");
   });
 });

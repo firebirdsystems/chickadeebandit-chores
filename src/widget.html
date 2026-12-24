@@ -225,7 +225,7 @@ async function load({ refresh = false } = {}) {
   // points as a number, always: it is rendered unescaped (see index.html).
   chores = choreRows.map(r => ({ ...r, points: Number(r.points) || 0, assignedTo: JSON.parse(r.assigned_to ?? "[]"), frequency: r.frequency ?? "weekly" }));
   for (const { key, value } of settRows) {
-    if (key === "centsPerPoint") settings.centsPerPoint = Number(value);
+    if (key === "centsPerPoint") settings.centsPerPoint = parseInt(value) || 10;
   }
   doneDays = new Map();
   loadedWeek = week;

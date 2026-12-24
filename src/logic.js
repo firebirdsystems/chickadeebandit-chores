@@ -312,6 +312,12 @@ export function settingsFromRows(rows, settings) {
   return next;
 }
 
+/** A number box's whole number from 1 to `max`, or null for anything else. */
+export function settingNumber(text, max) {
+  const value = /^\d+$/.test(String(text).trim()) ? Number(text) : 0;
+  return value >= 1 && value <= max ? value : null;
+}
+
 export function choreFromRow(r) {
   return {
     // A number, always: points is rendered unescaped, and SQLite keeps text a
@@ -391,7 +397,7 @@ export function switchableMembers(members, viewerId, canActForKids) {
   return members.filter(m => m.id === viewerId || (canActForKids && m.role === "child" && !m.email));
 }
 
-/** Who a chore is for, as the chore list names it. Not escaped. */
+/** Who a chore is for, as the chore list names it. Not escaped: member names are in it. */
 export function assignLabel(chore, members) {
   return chore.assignedTo.includes("all") ? "Everyone"
     : chore.assignedTo.includes("children") ? "All kids"
@@ -421,6 +427,45 @@ export function possibleCents(chores, settings) {
 }
 
 // ── Weekly summary ───────────────────────────────────────────────────────────
+
+/** Completions are kept a year, so there is nothing to pay from further back. */
+export const MAX_WEEKS_OWED = 52;
+
+/**
+ * The finished weeks still to be paid out, oldest first, each with a date in
+ * it: every week after the last one summarised, up to the week before `date`.
+ * Nobody need have opened Chores in between, so there can be several. With no
+ * (readable) record of a last week, only the week just gone.
+ */
+export function weeksOwed(lastSummaryWeek, date) {
+  const known = /^\d{4}-W\d{2}$/.test(lastSummaryWeek ?? "");
+  const weeks = [];
+  for (let back = 1; back <= (known ? MAX_WEEKS_OWED : 1); back++) {
+    const inWeek = new Date(date);
+    inWeek.setDate(inWeek.getDate() - 7 * back);
+    const week = isoWeek(inWeek);
+    if (known && week <= lastSummaryWeek) break;
+    weeks.unshift({ week, date: inWeek });
+  }
+  return weeks;
+}
+
+/**
+ * Settles each owed week in turn, marking it once it is settled, and stops at
+ * the first that has to be tried again later (`settle` answers null): the weeks
+ * before it stay paid, and it and the ones after stay owed. `recap` is the
+ * newest week settled, with its lines, or null when there was none.
+ */
+export async function settleWeeks(weeks, { settle, mark }) {
+  let recap = null;
+  for (const owed of weeks) {
+    const lines = await settle(owed);
+    if (!lines) return { finished: false, recap };
+    await mark(owed);
+    recap = { ...owed, lines };
+  }
+  return { finished: true, recap };
+}
 
 /**
  * One kid's line in the weekly recap and the `allowance.earned` payload for
